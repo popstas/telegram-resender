@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 
 
+## Unreleased
+
+### Features
+
+- Add flush_check, an external batch check before delivery
+
 ## v0.8.0 - 2026-11-27
 
 ### Features

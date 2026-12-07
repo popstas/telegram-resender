@@ -127,3 +127,26 @@ def test_stats_from_dict_typesafe_default():
         stats_module.Stats.from_dict({"typesafe_input_tokens": 7}).typesafe_input_tokens
         == 7
     )
+
+
+def test_flush_check_dropped_all_scopes_and_reload(tmp_path):
+    path = tmp_path / "s.json"
+    tracker = stats_module.StatsTracker(str(path), flush_interval=0)
+    tracker.add_flush_check_dropped("a")
+    tracker.add_flush_check_dropped("a")
+    assert tracker.data["stats"]["flush_check_dropped"] == 2
+    inst = tracker.data["instances"][0]
+    assert inst["stats"]["flush_check_dropped"] == 2
+    day = list(inst["days"].keys())[0]
+    assert inst["days"][day]["stats"]["flush_check_dropped"] == 2
+    assert tracker.data["stats"]["total"] == 0
+
+    reloaded = stats_module.StatsTracker(str(path), flush_interval=0)
+    reloaded.add_flush_check_dropped("a")
+    assert reloaded.data["stats"]["flush_check_dropped"] == 3
+
+
+def test_stats_flush_check_dropped_round_trip():
+    assert stats_module.Stats.from_dict({}).flush_check_dropped == 0
+    restored = stats_module.Stats.from_dict({"flush_check_dropped": 4})
+    assert restored.to_dict()["flush_check_dropped"] == 4

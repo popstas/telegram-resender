@@ -192,6 +192,16 @@ Only `name` is truly required; give an instance at least one **source** and one
   and nothing forwards. Set `false` to always deliver.
 - **Ask:** "If you reply during a batch window, cancel that batch?"
 
+### `flush_check`
+- **Type:** mapping. **Default:** none. Asks your own HTTP service before a batch is
+  delivered; only HTTP 200 with `decision: "drop"` cancels the delivery to every
+  target. Any error, timeout or other answer delivers it (fail-open).
+  - `url` — **required** when the block is present.
+  - `timeout_ms` — integer `> 0`, default `10000`; limit for the whole request.
+  - Request: `POST {"instance": "<name>", "text": "<what target_file would write>"}`.
+    Answer: `{"decision": "keep" | "drop", "reason": "<text>"}`.
+- **Ask:** "Should an external service be able to cancel a batch before delivery? URL?"
+
 ## Forwarded-message preface
 
 Precedence: `no_forward_message` → `message_template` → `forward_message` flags.

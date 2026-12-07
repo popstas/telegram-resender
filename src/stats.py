@@ -29,6 +29,7 @@ class Stats:
     input_tokens: int = 0
     output_tokens: int = 0
     typesafe_input_tokens: int = 0
+    flush_check_dropped: int = 0
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "Stats":
@@ -43,6 +44,7 @@ class Stats:
             input_tokens=data.get("input_tokens", 0),
             output_tokens=data.get("output_tokens", 0),
             typesafe_input_tokens=data.get("typesafe_input_tokens", 0),
+            flush_check_dropped=data.get("flush_check_dropped", 0),
         )
 
     def to_dict(self) -> dict:
@@ -188,6 +190,17 @@ class StatsTracker:
             scope["typesafe_input_tokens"] = (
                 scope.get("typesafe_input_tokens", 0) + input_tokens
             )
+        self.dirty = True
+        if time.monotonic() - self.last_flush >= self.flush_interval:
+            self.flush()
+
+    def add_flush_check_dropped(self, name: str) -> None:
+        """Count a batch dropped by the instance's ``flush_check``."""
+        inst = self._get_inst(name)
+        day = current_day()
+        day_stat = inst["days"].setdefault(day, {"stats": Stats().to_dict()})
+        for scope in (self.data["stats"], inst["stats"], day_stat["stats"]):
+            scope["flush_check_dropped"] = scope.get("flush_check_dropped", 0) + 1
         self.dirty = True
         if time.monotonic() - self.last_flush >= self.flush_interval:
             self.flush()

@@ -157,5 +157,14 @@ instances:
     # target_bot:
     #   chat_id: 241225329
     #   token: ""
+    # Optional: ask an external service before a batch is delivered.
+    # POST {"instance": "<name>", "text": "<what target_file would write>"},
+    # answer {"decision": "keep" | "drop", "reason": "<text>"}.
+    # Only HTTP 200 with "drop" cancels the delivery to every target; any error,
+    # timeout or other answer delivers the batch (fail-open).
+    # timeout_ms limits the whole request, default 10000.
+    # flush_check:
+    #   url: http://127.0.0.1:8003/check
+    #   timeout_ms: 10000
     false_positive_entity: ""
     true_positive_entity: ""

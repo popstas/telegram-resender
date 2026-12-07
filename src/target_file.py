@@ -137,18 +137,26 @@ def _write_atomic(path: str, content: str) -> None:
         raise
 
 
+async def build_content(messages: list, trigger: Any) -> str:
+    """Return the text of a batch as ``target_file`` stores it.
+
+    The first line is the ``Forwarded from: …`` source of ``trigger``, then the
+    text of every message in order, separated by blank lines.
+    """
+    await telegram_utils._get_full_sender(trigger)
+    source = await telegram_utils.get_message_source(trigger)
+    parts = [source] + [b for b in (message_body(m) for m in messages) if b]
+    return "\n\n".join(parts) + "\n"
+
+
 async def write_batch(target: TargetFile, messages: list, trigger: Any) -> str | None:
     """Write one file for the batch; return its path, or ``None`` on failure.
 
-    The first line is the ``Forwarded from: …`` source of ``trigger``, then the
-    text of every message in order, separated by blank lines. Failures are
-    logged and swallowed so the other targets keep working.
+    The content is :func:`build_content`. Failures are logged and swallowed so
+    the other targets keep working.
     """
     try:
-        await telegram_utils._get_full_sender(trigger)
-        source = await telegram_utils.get_message_source(trigger)
-        parts = [source] + [b for b in (message_body(m) for m in messages) if b]
-        content = "\n\n".join(parts) + "\n"
+        content = await build_content(messages, trigger)
         if not os.path.isdir(target.dir):
             raise FileNotFoundError(f"target_file.dir does not exist: {target.dir}")
         path = _free_path(target.dir, build_filename(trigger))

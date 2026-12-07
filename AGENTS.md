@@ -1,4 +1,5 @@
 ## Rules on new features:
+- Before changing an area, read the decisions in `docs/adr/`. If you see a new major decision, propose an ADR to the head session or the user, do not write it yourself.
 - Add tests for new features.
 - Update README.md after features changes.
 - If the Instance config type changes, update parsing/validation in `src/config.py` `load_instances` and document the keys in `README.md` and `config-example.yml`.
@@ -30,6 +31,7 @@ This project forwards Telegram messages that match specific rules to a target ch
 │   ├── webhook.py        # target_webhook HTTP delivery
 │   ├── target_file.py    # target_file inbox-file delivery
 │   ├── target_bot.py     # target_bot delivery via Telegram Bot API
+│   ├── flush_check.py    # flush_check external HTTP check before delivery
 │   ├── categories.py     # TypeSafe (Jev) categories gate
 │   ├── run_categories_eval.py # categories gate eval: chat exports + gold, or --rows JSONL
 │   └── __init__.py       # marks package

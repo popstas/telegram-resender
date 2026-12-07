@@ -39,6 +39,7 @@ debounce batching, once-per-chat dedup, and Langfuse tracing.
 - Configurable forwarded-message preface (`message_template` / `forward_message` flags)
 - Chats with forwarding disabled (protected content): the message text is sent as a copy with its formatting; media-only messages get a short note
 - Optional deleted-message check (`delete_check_ms`): wait before forwarding and skip a message that was deleted in the meantime (spam removed by an antispam bot or moderators), header included
+- Optional external batch check (`flush_check`): ask your own HTTP service whether a batch is still needed before delivering it (see [External batch check](#external-batch-check-flush_check))
 
 ## Add instances with the config skill
 
@@ -105,7 +106,7 @@ pip install -r requirements.txt
   `folders`, `chat_ids`, `entities`, `words`, `negative_words`, `ignore_words`, `target_chat`,
   `target_entity`, `target_webhook`, `target_file`, `target_bot`, `folder_mute`, `folder_add_topic`, `false_positive_entity`, `true_positive_entity`,
   `no_forward_message`, `once_per_chat`, `reset_hour`, `debounce_ms`, `delete_check_ms`, `ignore_usernames_override`, `ignore_bots`,
-  `message_template`, `forward_message`, `cancel_on_owner_reply`, `categories`, `schedule` and `timezone`.
+  `message_template`, `forward_message`, `cancel_on_owner_reply`, `categories`, `flush_check`, `schedule` and `timezone`.
 - `ignore_usernames_override` (per instance) – if defined, this instance ignores the
   global `ignore_usernames` and uses its own list instead. An empty list (`[]`) means
   the instance ignores no usernames. Omit the key to inherit the global list.
@@ -316,6 +317,57 @@ instances:
   Task: Blog post
   ```
 
+## External batch check (`flush_check`)
+
+Before a batch is delivered, resender can ask your own HTTP service whether it is
+still needed. Rules that depend on the source of the messages live in that
+service; resender only follows its answer.
+
+```yaml
+instances:
+  - name: Support
+    words: ["help"]
+    debounce_ms: 60000
+    flush_check:
+      url: http://127.0.0.1:8003/check
+      timeout_ms: 10000   # optional, default 10000
+```
+
+- `url` – required when `flush_check` is set.
+- `timeout_ms` – integer above 0, default `10000`. The limit for the whole
+  request.
+
+Request: `POST` with a JSON body.
+
+```json
+{"instance": "Support", "text": "Forwarded from: …\n\nfirst message\n\nsecond message\n"}
+```
+
+`text` is exactly what `target_file` would write for the batch: the
+`Forwarded from: …` source line, then the message texts, with quote lines marked
+by `> ` and attachments named by kind. The instance does not need `target_file`.
+
+Response: JSON.
+
+```json
+{"decision": "drop", "reason": "already handled"}
+```
+
+`decision` is `keep` or `drop`.
+
+- Only HTTP 200 with `decision` equal to `drop` drops the batch. The whole
+  delivery is cancelled: chats, webhook, file and bot. It is not counted as
+  forwarded; `flush_check_dropped` in the statistics counts it. The log gets the
+  instance name, the message IDs and the first 200 characters of `reason`, never
+  the batch text.
+- The check **fails open**: a connection error, a timeout, another status,
+  invalid JSON, any other answer or a failure to build the text delivers the
+  batch and logs a warning.
+- It runs at delivery time: after the `debounce_ms` window and after
+  `delete_check_ms`.
+- With `once_per_chat`, a dropped batch still counts as the chat's match until
+  the next reset.
+
 ## Configurable forwarded message
 
 Before each forwarded message the bot sends a preface describing *why* the message
@@ -413,7 +465,8 @@ or prompt matches, and token usage in each scope: `input_tokens` (prompt),
 `output_tokens` (completion), and `tokens` (total from the API when available,
 otherwise the sum of input and output). The `categories` gate adds
 `typesafe_input_tokens` (TypeSafe/Jev input tokens per request), kept separate
-from the OpenAI counters so the two can be priced independently. With `debounce_ms`, the forwarded count
+from the OpenAI counters so the two can be priced independently. `flush_check_dropped`
+counts the batches dropped by `flush_check`. With `debounce_ms`, the forwarded count
 for a triggering message is recorded when the batch flushes, not when the trigger
 arrives; context messages pulled into a batch are still counted as not forwarded.
 Instances

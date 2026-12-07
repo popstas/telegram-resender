@@ -12,6 +12,7 @@ from telethon.errors import (
 
 from . import (
     categories,
+    flush_check,
     langfuse_utils,
     prompts,
     schedule,
@@ -189,7 +190,9 @@ async def _forward_messages(
 
     With ``inst.delete_check_ms`` the batch waits first and drops messages
     deleted in the meantime; a deleted trigger cancels the whole batch, header
-    and webhook included. Returns ``False`` when nothing was sent for that reason.
+    and webhook included. With ``inst.flush_check`` an external service may then
+    drop the batch before any destination gets it. Returns ``False`` when nothing
+    was sent for one of these reasons.
     """
     if inst.delete_check_ms > 0:
         messages = await _drop_deleted(inst, messages)
@@ -201,6 +204,11 @@ async def _forward_messages(
                 inst.delete_check_ms,
             )
             return False
+    if inst.flush_check is not None and not await flush_check.check_batch(
+        inst.flush_check, inst.name, messages, trigger_message
+    ):
+        stats.add_flush_check_dropped(inst.name)
+        return False
     source_name = await get_chat_name(
         getattr(trigger_message, "chat_id", None), safe=True
     )

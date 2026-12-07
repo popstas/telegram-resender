@@ -40,6 +40,14 @@ class TargetFile:
 
 
 @dataclass
+class FlushCheck:
+    """External HTTP check asked before a batch is delivered."""
+
+    url: str
+    timeout_ms: int = 10000
+
+
+@dataclass
 class TargetBot:
     """Configuration for sending matched batches through a Telegram bot."""
 
@@ -75,6 +83,7 @@ class Instance:
     target_webhook: TargetWebhook | None = None
     target_file: TargetFile | None = None
     target_bot: TargetBot | None = None
+    flush_check: FlushCheck | None = None
     false_positive_entity: str | None = None
     true_positive_entity: str | None = None
     folders: List[str] = field(default_factory=list)
@@ -235,6 +244,26 @@ def _parse_categories(cfg: dict | None) -> CategoriesGate | None:
         shadow=shadow,
         owner_context=owner_context,
     )
+
+
+def _parse_flush_check(cfg) -> FlushCheck | None:
+    if cfg is None:
+        return None
+    url = cfg.get("url") if isinstance(cfg, dict) else None
+    if not isinstance(url, str) or not url:
+        raise ValueError(
+            f"flush_check.url is required when flush_check is set, got {cfg!r}"
+        )
+    timeout_ms = cfg.get("timeout_ms", FlushCheck.timeout_ms)
+    if (
+        not isinstance(timeout_ms, int)
+        or isinstance(timeout_ms, bool)
+        or timeout_ms <= 0
+    ):
+        raise ValueError(
+            f"flush_check.timeout_ms must be an integer > 0, got {timeout_ms!r}"
+        )
+    return FlushCheck(url=url, timeout_ms=timeout_ms)
 
 
 def _parse_target_bot(cfg, bot_token: str | None) -> TargetBot | None:
@@ -456,6 +485,7 @@ async def load_instances(config: dict) -> List[Instance]:
             target_webhook=target_webhook,
             target_file=target_file,
             target_bot=target_bot,
+            flush_check=_parse_flush_check(inst_cfg.get("flush_check")),
             false_positive_entity=inst_cfg.get("false_positive_entity"),
             true_positive_entity=inst_cfg.get("true_positive_entity"),
             folder_mute=inst_cfg.get("folder_mute", False),

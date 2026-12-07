@@ -692,3 +692,47 @@ async def test_load_instances_ignore_bots_must_be_bool():
     cfg = {"instances": [{"name": "a", "words": [], "ignore_bots": "no"}]}
     with pytest.raises(ValueError, match="ignore_bots"):
         await config.load_instances(cfg)
+
+
+@pytest.mark.asyncio
+async def test_load_instances_flush_check():
+    cfg = {
+        "instances": [
+            {"name": "a", "flush_check": {"url": "http://127.0.0.1:8003/check"}},
+            {
+                "name": "b",
+                "flush_check": {"url": "http://example.test/c", "timeout_ms": 250},
+            },
+            {"name": "c"},
+        ]
+    }
+    a, b, c = await config.load_instances(cfg)
+    assert a.flush_check == config.FlushCheck(
+        url="http://127.0.0.1:8003/check", timeout_ms=10000
+    )
+    assert b.flush_check == config.FlushCheck(
+        url="http://example.test/c", timeout_ms=250
+    )
+    assert c.flush_check is None
+
+
+@pytest.mark.parametrize(
+    "value,error",
+    [
+        ("http://example.test/c", "flush_check.url"),
+        ({}, "flush_check.url"),
+        ({"url": ""}, "flush_check.url"),
+        ({"url": 5}, "flush_check.url"),
+        ({"url": "http://x", "timeout_ms": 0}, "flush_check.timeout_ms"),
+        ({"url": "http://x", "timeout_ms": -1}, "flush_check.timeout_ms"),
+        ({"url": "http://x", "timeout_ms": 1.5}, "flush_check.timeout_ms"),
+        ({"url": "http://x", "timeout_ms": "100"}, "flush_check.timeout_ms"),
+        ({"url": "http://x", "timeout_ms": True}, "flush_check.timeout_ms"),
+        ({"url": "http://x", "timeout_ms": None}, "flush_check.timeout_ms"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_load_instances_flush_check_invalid(value, error):
+    cfg = {"instances": [{"name": "a", "flush_check": value}]}
+    with pytest.raises(ValueError, match=error):
+        await config.load_instances(cfg)

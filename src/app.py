@@ -11,6 +11,7 @@ from telethon.errors import (
 )
 
 from . import (
+    author_match,
     categories,
     flush_check,
     langfuse_utils,
@@ -509,6 +510,11 @@ async def process_message(inst: Instance, event: events.NewMessage.Event) -> Non
             message.id,
             inst.name,
         )
+        return
+    if inst.author_match is not None:
+        # The author alone decides: no words, prompts or categories, no LLM cost.
+        sent = await author_match.deliver(client, inst, event)
+        stats.increment(inst.name, forwarded=sent, used_word=False, used_prompt=False)
         return
     chat_name = await get_chat_name(event.chat_id, safe=True)
     forward = False

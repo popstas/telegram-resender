@@ -166,5 +166,12 @@ instances:
     # flush_check:
     #   url: http://127.0.0.1:8003/check
     #   timeout_ms: 10000
+    # Optional: decide by the author alone (no words, prompts or LLM). A sender
+    # listed in the local contacts file gets reported to target_chat /
+    # target_entity, once per cooldown_days. See "Author alerts" in README.md.
+    # author_match:
+    #   file: data/contacts.json
+    #   exclude_file: data/contacts-exclude.txt
+    #   cooldown_days: 30
     false_positive_entity: ""
     true_positive_entity: ""

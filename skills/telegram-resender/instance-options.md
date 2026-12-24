@@ -202,6 +202,12 @@ Only `name` is truly required; give an instance at least one **source** and one
     Answer: `{"decision": "keep" | "drop", "reason": "<text>"}`.
 - **Ask:** "Should an external service be able to cancel a batch before delivery? URL?"
 
+### `author_match`
+Decide by the author alone: a sender from a local contacts file is reported to
+`target_chat` / `target_entity`, without words, prompts or LLM. Mapping: `file`
+(required, JSON), `exclude_file` (optional, one id per line), `cooldown_days`
+(default 30). See "Author alerts" in README.md.
+
 ## Forwarded-message preface
 
 Precedence: `no_forward_message` → `message_template` → `forward_message` flags.

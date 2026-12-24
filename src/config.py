@@ -56,6 +56,15 @@ class TargetBot:
 
 
 @dataclass
+class AuthorMatch:
+    """Alert when the author of a message is on a local contacts list."""
+
+    file: str
+    exclude_file: str | None = None
+    cooldown_days: int = 30
+
+
+@dataclass
 class CategoriesGate:
     """TypeSafe categories gate: classify a message into named categories."""
 
@@ -107,6 +116,7 @@ class Instance:
     prompts: List[Prompt] = field(default_factory=list)
     folder_add_topic: List[FolderTopic] = field(default_factory=list)
     categories: CategoriesGate | None = None
+    author_match: AuthorMatch | None = None
     schedule: List[ScheduleWindow] = field(default_factory=list)
     timezone: ZoneInfo | None = None
 
@@ -264,6 +274,27 @@ def _parse_flush_check(cfg) -> FlushCheck | None:
             f"flush_check.timeout_ms must be an integer > 0, got {timeout_ms!r}"
         )
     return FlushCheck(url=url, timeout_ms=timeout_ms)
+
+
+def _parse_author_match(cfg) -> AuthorMatch | None:
+    if cfg is None:
+        return None
+    path = cfg.get("file") if isinstance(cfg, dict) else None
+    if not isinstance(path, str) or not path:
+        raise ValueError(
+            f"author_match.file is required when author_match is set, got {cfg!r}"
+        )
+    exclude_file = cfg.get("exclude_file")
+    if exclude_file is not None and not isinstance(exclude_file, str):
+        raise ValueError(
+            f"author_match.exclude_file must be a string, got {exclude_file!r}"
+        )
+    days = cfg.get("cooldown_days", AuthorMatch.cooldown_days)
+    if not isinstance(days, int) or isinstance(days, bool) or days < 0:
+        raise ValueError(
+            f"author_match.cooldown_days must be an integer >= 0, got {days!r}"
+        )
+    return AuthorMatch(file=path, exclude_file=exclude_file, cooldown_days=days)
 
 
 def _parse_target_bot(cfg, bot_token: str | None) -> TargetBot | None:
@@ -472,6 +503,12 @@ async def load_instances(config: dict) -> List[Instance]:
         if ignore_bots is not None and not isinstance(ignore_bots, bool):
             raise ValueError(f"ignore_bots must be a boolean, got {ignore_bots!r}")
 
+        author_match = _parse_author_match(inst_cfg.get("author_match"))
+        if author_match and not (
+            inst_cfg.get("target_chat") or inst_cfg.get("target_entity")
+        ):
+            raise ValueError("author_match needs target_chat or target_entity")
+
         instance = Instance(
             name=inst_cfg.get("name", "instance"),
             folders=inst_cfg.get("folders", []),
@@ -510,6 +547,7 @@ async def load_instances(config: dict) -> List[Instance]:
             prompts=parsed_prompts,
             folder_add_topic=folder_topics,
             categories=_parse_categories(inst_cfg.get("categories")),
+            author_match=author_match,
             schedule=parse_schedule(inst_cfg.get("schedule")),
             timezone=(
                 parse_timezone(inst_cfg["timezone"])

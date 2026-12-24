@@ -40,6 +40,7 @@ debounce batching, once-per-chat dedup, and Langfuse tracing.
 - Chats with forwarding disabled (protected content): the message text is sent as a copy with its formatting; media-only messages get a short note
 - Optional deleted-message check (`delete_check_ms`): wait before forwarding and skip a message that was deleted in the meantime (spam removed by an antispam bot or moderators), header included
 - Optional external batch check (`flush_check`): ask your own HTTP service whether a batch is still needed before delivering it (see [External batch check](#external-batch-check-flush_check))
+- Optional author alerts (`author_match`): report messages written by people from your own local contacts list, without any LLM call (see [Author alerts](#author-alerts-author_match))
 
 ## Add instances with the config skill
 
@@ -106,7 +107,7 @@ pip install -r requirements.txt
   `folders`, `chat_ids`, `entities`, `words`, `negative_words`, `ignore_words`, `target_chat`,
   `target_entity`, `target_webhook`, `target_file`, `target_bot`, `folder_mute`, `folder_add_topic`, `false_positive_entity`, `true_positive_entity`,
   `no_forward_message`, `once_per_chat`, `reset_hour`, `debounce_ms`, `delete_check_ms`, `ignore_usernames_override`, `ignore_bots`,
-  `message_template`, `forward_message`, `cancel_on_owner_reply`, `categories`, `flush_check`, `schedule` and `timezone`.
+  `message_template`, `forward_message`, `cancel_on_owner_reply`, `categories`, `flush_check`, `author_match`, `schedule` and `timezone`.
 - `ignore_usernames_override` (per instance) – if defined, this instance ignores the
   global `ignore_usernames` and uses its own list instead. An empty list (`[]`) means
   the instance ignores no usernames. Omit the key to inherit the global list.
@@ -367,6 +368,38 @@ Response: JSON.
   `delete_check_ms`.
 - With `once_per_chat`, a dropped batch still counts as the chat's match until
   the next reset.
+
+## Author alerts (`author_match`)
+
+An instance with `author_match` decides by the author alone: when somebody from a
+local contacts list writes in one of its chats, `target_chat` / `target_entity`
+get one message with the contact name, username, chat title, text, message link
+and contact card link. `words`, `prompts`, `categories`, `debounce_ms` and the
+other targets are not used; `ignore_words`, `negative_words`, `ignore_usernames`,
+`ignore_bots` and `schedule` still apply. No LLM is called.
+
+```yaml
+  - name: contacts-watch
+    chat_ids: [-1001234567890]
+    target_chat: -1009876543210
+    author_match:
+      file: data/contacts.json
+      exclude_file: data/contacts-exclude.txt
+      cooldown_days: 30
+```
+
+- `file` – required. JSON written by your own export:
+  `{"contacts": [{"id": 1, "name": "Jane Doe", "url": "https://crm.example/contact/1",
+  "usernames": ["jane_doe"], "user_ids": [123456]}]}`. A sender matches by numeric id
+  or by username (case-insensitive). If the Telegram name does not look like
+  `name`, the alert asks to check that it is the same person.
+- `exclude_file` – optional, one contact `id` per line, `#` starts a comment.
+- `cooldown_days` – at most one alert per contact in this many days, default 30.
+  Kept in `data/author_match_seen.json`, so it survives a restart.
+- Both files are re-read when they change, no restart needed. A missing, broken or
+  empty contacts file only logs a warning; other instances keep working.
+- Only messages written after the start are reported, never the history.
+- Keep both files out of git (`data/` already is).
 
 ## Configurable forwarded message
 

@@ -7,7 +7,7 @@ All notable changes to this project are documented here.
 
 ### Features
 
-- Temporary chat subscriptions for claude-wt sessions
+- Add author_match, alerts for senders from a local contacts list
 
 ## v0.9.0 - 2026-12-07
 

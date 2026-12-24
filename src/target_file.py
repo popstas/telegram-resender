@@ -118,16 +118,16 @@ def _free_path(directory: str, filename: str) -> str:
     return path
 
 
-def _write_atomic(path: str, content: str) -> None:
+def _write_atomic(path: str, content: str, mode: int = 0o644) -> None:
     directory, name = os.path.split(path)
     tmp = os.path.join(directory, f".{name}.tmp")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, 0o644)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:

@@ -32,6 +32,7 @@ This project forwards Telegram messages that match specific rules to a target ch
 │   ├── target_file.py    # target_file inbox-file delivery
 │   ├── target_bot.py     # target_bot delivery via Telegram Bot API
 │   ├── flush_check.py    # flush_check external HTTP check before delivery
+│   ├── connect.py        # temporary chat subscriptions for claude-wt (data/connect/)
 │   ├── categories.py     # TypeSafe (Jev) categories gate
 │   ├── run_categories_eval.py # categories gate eval: chat exports + gold, or --rows JSONL
 │   └── __init__.py       # marks package

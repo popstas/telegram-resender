@@ -12,6 +12,7 @@ from telethon.errors import (
 
 from . import (
     categories,
+    connect,
     flush_check,
     langfuse_utils,
     prompts,
@@ -62,6 +63,9 @@ stats = global_stats
 # Per-instance/chat debounce batching (Feature B). Shared across all instances;
 # keyed by (instance_name, chat_id) so instances and chats stay isolated.
 debounce_manager = DebounceManager()
+
+# Temporary chat subscriptions of claude-wt sessions; created in main().
+connect_manager: connect.ConnectManager | None = None
 
 NEGATIVE_REACTIONS = {"👎"}  # thumbs down
 POSITIVE_REACTIONS = {"👍"}  # thumbs up
@@ -719,7 +723,7 @@ async def run_until_disconnected_resilient(
 
 
 async def main() -> None:
-    global client, instances, config
+    global client, instances, config, connect_manager
     config = load_config()
     prompts.config.update(config)
     categories.config.update(config)
@@ -749,8 +753,13 @@ async def main() -> None:
     async def reaction_event_handler(update) -> None:
         await handle_reaction(update)
 
+    connect_manager = connect.ConnectManager(connect.ROOT, client)
+    connect_task = asyncio.create_task(connect_manager.run())
+
     @client.on(events.NewMessage)
     async def handler(event: events.NewMessage.Event) -> None:
+        # Before any ignore filter: a subscribed chat delivers every author.
+        await connect_manager.handle(event)
         sender = getattr(event.message, "sender", None)
         if sender is None:
             try:
@@ -809,3 +818,4 @@ async def main() -> None:
             await process_message(inst, event)
 
     await run_until_disconnected_resilient(client)
+    connect_task.cancel()

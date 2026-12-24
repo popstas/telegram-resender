@@ -1,0 +1,322 @@
+"""Temporary chat subscriptions for claude-wt sessions (telegram-connect).
+
+claude-wt writes ``<root>/subs/<sid>.json``; the resender answers in
+``state/<sid>.json`` and writes message batches to ``out/<sid>/``. Message text
+never goes to the log, only ids.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import re
+import shutil
+import time
+from contextlib import suppress
+from functools import partial
+
+from telethon import utils
+
+from . import target_file, telegram_utils
+from .categories import reply_parent_id
+from .debounce import DebounceManager
+
+logger = logging.getLogger(__name__)
+
+ROOT = "data/connect"
+DEFAULT_DELAY = 10
+BATCH_CAP = 120  # seconds from the first foreign message
+TTL = 24 * 3600
+RETRY = 60  # before a failed chat lookup is repeated
+QUOTE_LIMIT = 200
+
+_SID = re.compile(
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json"
+)
+_LINK = re.compile(r"(?:https?://)?(?:www\.)?(?:t|telegram)\.me/(.+)", re.I)
+
+
+def parse_chat(chat: str) -> tuple[str | int, int | None]:
+    """Return what to look up and the number following the chat in a link."""
+    chat = chat.strip()
+    if re.fullmatch(r"-?\d+", chat):
+        return int(chat), None  # Telethon reads a digit string as a phone
+    link = _LINK.fullmatch(chat)
+    if not link:
+        return chat, None
+    parts = [p for p in link[1].split("?")[0].split("/") if p]
+    if not parts or parts[0].startswith("+") or parts[0] == "joinchat":
+        return chat, None
+    if parts[0] == "c" and len(parts) > 1:
+        what, rest = int(f"-100{int(parts[1])}"), parts[2:]
+    else:
+        what, rest = f"@{parts[0]}", parts[1:]
+    return what, int(rest[0]) if rest and rest[0].isdigit() else None
+
+
+def _message_topic(message) -> int:
+    reply = getattr(message, "reply_to", None)
+    if reply is not None and getattr(reply, "forum_topic", False):
+        return reply.reply_to_top_id or reply.reply_to_msg_id
+    return 1  # General
+
+
+def _name(entity) -> str:
+    return getattr(entity, "title", None) or telegram_utils._full_name(entity)
+
+
+def _makedirs(*dirs: str) -> None:
+    for path in dirs:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        os.chmod(path, 0o700)
+
+
+def _write_json(path: str, data: dict) -> None:
+    target_file._write_atomic(path, json.dumps(data, ensure_ascii=False), mode=0o600)
+
+
+class _Sub:
+    """A subscription as resolved against Telegram; ``chat_id`` is None on error."""
+
+    def __init__(self, raw: dict) -> None:
+        self.source = (raw["chat"], raw["topic"])
+        self.request_id = raw["requestId"]
+        self.delay = raw["delaySec"]
+        self.chat_id: int | None = None
+        self.topic: int | None = None
+        self.title = ""
+        self.error: str | None = None
+        self.retry_at = 0.0
+
+
+class ConnectManager:
+    def __init__(self, root: str, client, clock=time.time) -> None:
+        self.root = root
+        self.client = client
+        self.clock = clock
+        self.subs: dict[str, _Sub] = {}
+        self.debounce = DebounceManager(clock=clock)
+        self._deadlines: dict[tuple[str, int], float] = {}
+
+    def _path(self, *parts: str) -> str:
+        return os.path.join(self.root, *parts)
+
+    def _read_sub(self, sid: str) -> dict | None:
+        try:
+            with open(self._path("subs", f"{sid}.json"), encoding="utf-8") as f:
+                data = json.load(f)
+            topic = data.get("topic")
+            delay = data.get("delaySec") or DEFAULT_DELAY
+            if (
+                data["v"] != 1
+                or not isinstance(data["chat"], str)
+                or not isinstance(data["requestId"], str)
+                or not (topic is None or isinstance(topic, int))
+                or not (isinstance(delay, (int, float)) and delay > 0)
+            ):
+                return None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        return {**data, "topic": topic, "delaySec": delay}
+
+    async def scan(self) -> None:
+        """One pass over the subscription files."""
+        try:
+            names = os.listdir(self._path("subs"))
+        except FileNotFoundError:
+            names = []
+        alive = set()
+        for name in names:
+            match = _SID.fullmatch(name)
+            if not match:
+                continue
+            sid = match[1]
+            try:
+                if await self._scan_one(sid):
+                    alive.add(sid)
+            except Exception:  # pylint: disable=broad-except
+                logger.exception("connect: failed to process subscription %s", sid)
+        for sid in set(self.subs) - alive:
+            self._drop(sid)
+
+    async def _scan_one(self, sid: str) -> bool:
+        path = self._path("subs", f"{sid}.json")
+        if self.clock() - os.path.getmtime(path) > TTL:
+            os.remove(path)
+            try:
+                os.remove(self._path("state", f"{sid}.json"))
+            except FileNotFoundError:
+                pass
+            shutil.rmtree(self._path("out", sid), ignore_errors=True)
+            logger.info("connect: subscription %s expired", sid)
+            return False
+        raw = self._read_sub(sid)
+        if raw is None:
+            return False
+        old = self.subs.get(sid)
+        if (
+            old
+            and old.request_id == raw["requestId"]
+            and old.source == (raw["chat"], raw["topic"])
+            and (old.error is None or self.clock() < old.retry_at)
+        ):
+            old.delay = raw["delaySec"]
+            return True
+        sub = await self._resolve(raw)
+        _makedirs(self.root, self._path("state"))
+        _write_json(
+            self._path("state", f"{sid}.json"),
+            {
+                "v": 1,
+                "requestId": sub.request_id,
+                "ok": sub.error is None,
+                "chatId": sub.chat_id,
+                "title": sub.title,
+                "topic": sub.topic,
+                "error": sub.error,
+            },
+        )
+        if old and (old.chat_id, old.topic) != (sub.chat_id, sub.topic):
+            self._drop(sid)
+        self.subs[sid] = sub
+        return True
+
+    async def _resolve(self, raw: dict) -> _Sub:
+        sub = _Sub(raw)
+        try:
+            what, link_number = parse_chat(raw["chat"])
+            entity = await self.client.get_entity(what)
+            forum = bool(getattr(entity, "forum", False))
+            if raw["topic"] is not None and not forum:
+                raise ValueError("chat has no topics")
+            sub.chat_id = utils.get_peer_id(entity)
+            sub.topic = raw["topic"]
+            if sub.topic is None and forum:
+                sub.topic = link_number
+            sub.title = _name(entity)
+            logger.info("connect: subscribed to chat %s", sub.chat_id)
+        except Exception as exc:  # pylint: disable=broad-except
+            sub.chat_id = None
+            sub.error = str(exc) or type(exc).__name__
+            sub.retry_at = self.clock() + RETRY
+            logger.warning("connect: chat lookup failed: %s", sub.error)
+        return sub
+
+    def _drop(self, sid: str) -> None:
+        """Forget a subscription together with its undelivered batch."""
+        sub = self.subs.pop(sid, None)
+        if sub and sub.chat_id is not None:
+            key = (sid, sub.chat_id)
+            self.debounce.cancel(key)
+            self._deadlines.pop(key, None)
+
+    async def handle(self, event) -> None:
+        """Buffer the message for every matching subscription. Never raises."""
+        # No await here: ordinary forwarding waits for this call.
+        try:
+            message = event.message
+            for sid, sub in list(self.subs.items()):
+                if sub.chat_id is None or sub.chat_id != event.chat_id:
+                    continue
+                if sub.topic is not None and _message_topic(message) != sub.topic:
+                    continue
+                key = (sid, sub.chat_id)
+                own = bool(getattr(message, "out", False))
+                now = self.clock()
+                if not own:
+                    self._deadlines.setdefault(key, now + BATCH_CAP)
+                window = sub.delay
+                if key in self._deadlines:
+                    window = max(0, min(window, self._deadlines[key] - now))
+                self.debounce.add_message(
+                    key,
+                    message,
+                    now=now,
+                    debounce_ms=int(window * 1000),
+                    is_trigger=not own,
+                    header_ctx=sub,
+                    flush_cb=partial(self._flush, sid),
+                )
+        except Exception:  # pylint: disable=broad-except
+            logger.exception(
+                "connect: failed to handle message %s",
+                getattr(getattr(event, "message", None), "id", None),
+            )
+
+    def _flush(self, sid: str, batch: list, sub: _Sub):
+        self._deadlines.pop((sid, sub.chat_id), None)
+        return self._write(sid, sub, batch)
+
+    async def _write(self, sid: str, sub: _Sub, batch: list) -> None:
+        ids = [getattr(m, "id", None) for m in batch]
+        try:
+            messages = [await self._describe(m, sub) for m in batch]
+            # Checked last: claude-wt may have disconnected or switched chats
+            raw, now = self._read_sub(sid), self.subs.get(sid)
+            if (
+                raw is None
+                or now is None
+                or (raw["chat"], raw["topic"]) != now.source  # not scanned yet
+                or (now.chat_id, now.topic) != (sub.chat_id, sub.topic)
+            ):
+                return
+            out = self._path("out", sid)
+            _makedirs(self.root, self._path("out"), out)
+            _write_json(
+                os.path.join(out, f"{int(self.clock() * 1000)}-{ids[0]}.json"),
+                {
+                    "v": 1,
+                    "chatId": sub.chat_id,
+                    "title": sub.title,
+                    "topic": sub.topic,
+                    "messages": messages,
+                },
+            )
+            logger.info("connect: wrote messages %s for %s", ids, sid)
+        except Exception:  # pylint: disable=broad-except
+            logger.exception("connect: failed to write messages %s for %s", ids, sid)
+
+    async def _author(self, message, sub: _Sub) -> tuple[str, str | None]:
+        sender = await telegram_utils._get_full_sender(message)
+        if sender is None and getattr(message, "out", False):
+            with suppress(Exception):  # a name must not cost the whole batch
+                sender = await self.client.get_me()
+        if sender is None:  # anonymous admin
+            return sub.title, None
+        return _name(sender), getattr(sender, "username", None)
+
+    async def _describe(self, message, sub: _Sub) -> dict:
+        name, username = await self._author(message, sub)
+        date = getattr(message, "date", None)
+        return {
+            "id": message.id,
+            "name": name,
+            "username": username,
+            "own": bool(getattr(message, "out", False)),
+            "date": int(date.timestamp() if date else self.clock()),
+            "text": telegram_utils.quoted_text(message) or "",
+            "replyTo": await self._reply_to(message, sub),
+            "media": target_file.media_type(message),
+        }
+
+    async def _reply_to(self, message, sub: _Sub) -> dict | None:
+        if not reply_parent_id(getattr(message, "reply_to", None)):
+            return None
+        try:
+            reply = await message.get_reply_message()
+            if reply is None:
+                return None
+            name, _ = await self._author(reply, sub)
+            text = telegram_utils.quoted_text(reply) or target_file.media_type(reply)
+        except Exception:  # pylint: disable=broad-except
+            logger.debug("connect: no reply text for message %s", message.id)
+            return None
+        return {"name": name, "text": (text or "")[:QUOTE_LIMIT]}
+
+    async def run(self, interval: float = 2.0) -> None:
+        while True:
+            try:
+                await self.scan()
+            except Exception:  # pylint: disable=broad-except
+                logger.exception("connect: scan failed")
+            await asyncio.sleep(interval)

@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 
 
+## Unreleased
+
+### Features
+
+- Temporary chat subscriptions for claude-wt sessions
+
 ## v0.9.0 - 2026-12-07
 
 ### Features

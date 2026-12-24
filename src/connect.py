@@ -14,8 +14,9 @@ import shutil
 import time
 from contextlib import suppress
 from functools import partial
+from urllib.parse import parse_qs
 
-from telethon import utils
+from telethon import types, utils
 
 from . import target_file, telegram_utils
 from .categories import reply_parent_id
@@ -34,24 +35,36 @@ _SID = re.compile(
     r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json"
 )
 _LINK = re.compile(r"(?:https?://)?(?:www\.)?(?:t|telegram)\.me/(.+)", re.I)
+_LOGIN = re.compile(r"@[a-z]\w{2,31}", re.I | re.ASCII)
+_BAD_CHAT = "чат не распознан: нужен @login, ссылка t.me/... или числовой id"
 
 
 def parse_chat(chat: str) -> tuple[str | int, int | None]:
-    """Return what to look up and the number following the chat in a link."""
+    """Return what to look up and the topic (or message) number of a link.
+
+    Anything else raises ``ValueError``: Telethon would search it by display
+    name and could pick a namesake.
+    """
     chat = chat.strip()
     if re.fullmatch(r"-?\d+", chat):
         return int(chat), None  # Telethon reads a digit string as a phone
     link = _LINK.fullmatch(chat)
     if not link:
+        if _LOGIN.fullmatch(chat):
+            return chat, None
+        raise ValueError(_BAD_CHAT)
+    path, _, query = link[1].partition("?")
+    parts = [p for p in path.split("/") if p]
+    if parts and (parts[0].startswith("+") or parts[0] == "joinchat"):
         return chat, None
-    parts = [p for p in link[1].split("?")[0].split("/") if p]
-    if not parts or parts[0].startswith("+") or parts[0] == "joinchat":
-        return chat, None
-    if parts[0] == "c" and len(parts) > 1:
-        what, rest = int(f"-100{int(parts[1])}"), parts[2:]
-    else:
+    if len(parts) > 1 and parts[0] == "c" and parts[1].isdigit():
+        what, rest = int(f"-100{parts[1]}"), parts[2:]
+    elif parts and _LOGIN.fullmatch(f"@{parts[0]}"):
         what, rest = f"@{parts[0]}", parts[1:]
-    return what, int(rest[0]) if rest and rest[0].isdigit() else None
+    else:
+        raise ValueError(_BAD_CHAT)
+    number = parse_qs(query).get("thread", rest[:1])
+    return what, int(number[0]) if number and number[0].isdigit() else None
 
 
 def _message_topic(message) -> int:
@@ -186,6 +199,9 @@ class ConnectManager:
         try:
             what, link_number = parse_chat(raw["chat"])
             entity = await self.client.get_entity(what)
+            forbidden = (types.ChannelForbidden, types.ChatForbidden)
+            if getattr(entity, "left", False) or isinstance(entity, forbidden):
+                raise ValueError("аккаунта нет в этом чате")
             forum = bool(getattr(entity, "forum", False))
             if raw["topic"] is not None and not forum:
                 raise ValueError("chat has no topics")
@@ -281,8 +297,12 @@ class ConnectManager:
         if sender is None and getattr(message, "out", False):
             with suppress(Exception):  # a name must not cost the whole batch
                 sender = await self.client.get_me()
-        if sender is None:  # anonymous admin
-            return sub.title, None
+        if sender is None:
+            from_id = getattr(message, "from_id", None)
+            # The chat title only for a channel post or an anonymous admin
+            if from_id is None or utils.get_peer_id(from_id) == sub.chat_id:
+                return sub.title, None
+            return f"id {utils.get_peer_id(from_id, add_mark=False)}", None
         return _name(sender), getattr(sender, "username", None)
 
     async def _describe(self, message, sub: _Sub) -> dict:

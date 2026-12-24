@@ -141,10 +141,92 @@ def state(root, sid=SID):
         ("https://t.me/+AbCdEf", ("https://t.me/+AbCdEf", None)),
         ("123456", (123456, None)),
         ("-100123", (-100123, None)),
+        ("https://t.me/c/123/456?thread=7", (-100123, 7)),
+        ("https://t.me/project/456?thread=7", ("@project", 7)),
+        ("t.me/project?single&thread=7", ("@project", 7)),
     ],
 )
 def test_parse_chat(chat, expected):
     assert connect.parse_chat(chat) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chat",
+    [
+        "Проект",
+        "project",
+        "@Иван",
+        "@two words",
+        "+79991234567",
+        "tg://resolve?domain=project",
+        "https://t.me/",
+        "https://t.me/s/project",
+        "https://t.me/c/abc/1",
+    ],
+)
+async def test_other_text_is_not_searched(tmp_path, chat):
+    root = tmp_path / "connect"
+    write_sub(root, chat=chat)
+    client = Client()
+    manager, _ = make(root, client)
+    await manager.scan()
+    assert client.asked == []
+    assert state(root)["ok"] is False
+    assert state(root)["error"].startswith("чат не распознан")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entity",
+    [
+        types.Channel(
+            id=5, title="Чужой", photo=types.ChatPhotoEmpty(), date=None, left=True
+        ),
+        types.ChannelForbidden(id=5, access_hash=1, title="Чужой"),
+    ],
+)
+async def test_chat_without_membership_refused(tmp_path, entity):
+    root = tmp_path / "connect"
+    write_sub(root)
+    manager, timers = make(root, Client(entity))
+    await manager.scan()
+    assert state(root)["ok"] is False
+    assert state(root)["error"] == "аккаунта нет в этом чате"
+    await manager.handle(event(1))
+    await timers.advance(11)
+    assert batches(root) == []
+
+
+@pytest.mark.asyncio
+async def test_unresolved_author_named_by_id(tmp_path):
+    root = tmp_path / "connect"
+    write_sub(root)
+    manager, timers = make(root)
+    await manager.scan()
+
+    def unresolved(msg_id, from_id):
+        ev = event(msg_id)
+        ev.message.sender, ev.message.from_id = None, from_id
+        return ev
+
+    async def get_reply_message():
+        return unresolved(1, types.PeerUser(88)).message
+
+    reply = unresolved(1, types.PeerUser(77))
+    reply.message.reply_to = SimpleNamespace(
+        forum_topic=False, reply_to_msg_id=1, reply_to_top_id=None
+    )
+    reply.message.get_reply_message = get_reply_message
+    await manager.handle(reply)
+    await manager.handle(unresolved(2, None))  # channel post, anonymous admin
+    await manager.handle(unresolved(3, types.PeerChannel(5)))  # the chat itself
+    await timers.advance(11)
+
+    [batch] = batches(root)
+    names = [m["name"] for m in batch["messages"]]
+    assert names == ["id 77", "Проект", "Проект"]
+    assert batch["messages"][0]["replyTo"]["name"] == "id 88"
 
 
 @pytest.mark.asyncio

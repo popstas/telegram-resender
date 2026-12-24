@@ -625,8 +625,10 @@ Files live in `data/connect/` (`<sid>` is the session UUID in lower case):
 | `out/<sid>/<unix ms>-<first id>.json` | resender; claude-wt removes | `{v, chatId, title, topic, messages: [{id, name, username, own, date, text, replyTo, media}]}` |
 
 - `chat` is `@login`, a `t.me/...` link (`t.me/c/<id>/<topic>` too), an invite
-  link of a chat you are in, or a numeric id. The number in a link is a topic
-  only in a forum; `topic` on a chat without topics is an error.
+  link, or a numeric id. Other text is refused: it is never searched by name. So
+  is a chat the account is not a member of.
+- The number in a link (`?thread=N` wins over the path) is a topic only in a
+  forum; `topic` on a chat without topics is an error.
 - The folder is checked every 2 seconds. A batch is written after `delaySec`
   (default 10) of silence, at most 120 seconds after the first message of
   somebody else. Your own messages are included but never start a batch.

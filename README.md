@@ -641,6 +641,33 @@ instances:
 - Requests go through `proxy_url` when it is set. Errors are logged (the token
   is masked) and swallowed.
 
+## Chat subscriptions for Claude Code sessions
+
+`claude-wt telegram connect <chat>` (see the claude-wt docs) delivers the
+messages of one chat into a running Claude Code session. The resender's part is
+to watch the subscriptions and write message batches; there is nothing to
+configure in `data/config.yml`, and it is independent of instances: ignore lists
+and `ignore_bots` do not apply, and a failure does not affect forwarding.
+
+Files live in `data/connect/` (`<sid>` is the session UUID in lower case):
+
+| File | Written by | Content |
+|---|---|---|
+| `subs/<sid>.json` | claude-wt | `{v, sessionId, chat, topic, delaySec, requestId}`; its mtime is the sign of life |
+| `state/<sid>.json` | resender | `{v, requestId, ok, chatId, title, topic, error}` |
+| `out/<sid>/<unix ms>-<first id>.json` | resender; claude-wt removes | `{v, chatId, title, topic, messages: [{id, name, username, own, date, text, replyTo, media}]}` |
+
+- `chat` is `@login`, a `t.me/...` link (`t.me/c/<id>/<topic>` too), an invite
+  link, or a numeric id. Other text is refused: it is never searched by name. So
+  is a chat the account is not a member of.
+- The number in a link (`?thread=N` wins over the path) is a topic only in a
+  forum; `topic` on a chat without topics is an error.
+- The folder is checked every 2 seconds. A batch is written after `delaySec`
+  (default 10) of silence, at most 120 seconds after the first message of
+  somebody else. Your own messages are included but never start a batch.
+- A subscription not touched for 24 hours is removed with its `state` and `out`.
+- Messages that arrive while the resender is down are not delivered.
+
 ## Manual webhook testing
 
 A tiny HTTP listener is provided for manual end-to-end testing of an

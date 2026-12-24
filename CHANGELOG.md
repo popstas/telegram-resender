@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 
 
+## Unreleased
+
+### Features
+
+- Add author_match, alerts for senders from a local contacts list
+
 ## v0.9.0 - 2026-12-07
 
 ### Features

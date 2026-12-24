@@ -8,6 +8,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+@pytest.fixture(autouse=True)
+def connect_root(monkeypatch, tmp_path):
+    """Keep ``app.main`` away from the live ``data/connect/`` folder."""
+    from src import connect
+
+    monkeypatch.setattr(connect, "ROOT", str(tmp_path / "connect"))
+    return tmp_path / "connect"
+
+
 @pytest.fixture
 def dummy_message_cls():
     """Factory for creating simple dummy message objects."""

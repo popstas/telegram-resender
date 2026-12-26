@@ -28,6 +28,8 @@ debounce batching, once-per-chat dedup, and Langfuse tracing.
 - Listen folders, chats, channels
 - Multiple instances for different chats, words and targets
 - Each instance has target chat
+- Optional sender filter (`from_user_ids`): only messages from the listed user ids; without `words`, `categories` and `prompts` everything they post is forwarded, media included
+- Optional reply context (`forward_replied_to`): a forwarded reply is preceded by the message it answers
 - Forwarded messages include a link to the original message
 - Prompt-triggered forwards include a short reason and quote from the message
 - Reactions (👍/👎) forward messages to true/false positive chats once per message
@@ -104,10 +106,21 @@ pip install -r requirements.txt
   It is checked separately from `ignore_usernames`, so a bot message never counts
   as an owner reply and never cancels a debounce batch.
 - `instances` – list of monitoring instances. Each instance may contain
-  `folders`, `chat_ids`, `entities`, `words`, `negative_words`, `ignore_words`, `target_chat`,
+  `folders`, `chat_ids`, `entities`, `from_user_ids`, `forward_replied_to`, `words`, `negative_words`, `ignore_words`, `target_chat`,
   `target_entity`, `target_webhook`, `target_file`, `target_bot`, `folder_mute`, `folder_add_topic`, `false_positive_entity`, `true_positive_entity`,
   `no_forward_message`, `once_per_chat`, `reset_hour`, `debounce_ms`, `delete_check_ms`, `ignore_usernames_override`, `ignore_bots`,
   `message_template`, `forward_message`, `cancel_on_owner_reply`, `categories`, `flush_check`, `author_match`, `schedule` and `timezone`.
+- `from_user_ids` (per instance) – list of integer sender ids (default `[]`, any
+  sender). When set, messages from everyone else are skipped before words,
+  categories and prompts, so they cost no LLM calls. If the instance has no
+  `words`, `categories` or `prompts`, every message of these senders is
+  forwarded, media without text included. `ignore_words`, `negative_words`,
+  `schedule`, `debounce_ms` and `once_per_chat` still apply.
+- `forward_replied_to` (per instance, default `false`) – before a forwarded reply,
+  forward the message it answers to `target_chat` / `target_entity` (not to
+  webhook, file or bot). It is skipped when its author is in `from_user_ids` or it
+  is already part of the same debounce batch. If it is deleted or cannot be
+  forwarded, this is logged and the reply is still forwarded.
 - `ignore_usernames_override` (per instance) – if defined, this instance ignores the
   global `ignore_usernames` and uses its own list instead. An empty list (`[]`) means
   the instance ignores no usernames. Omit the key to inherit the global list.

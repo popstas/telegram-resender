@@ -37,7 +37,8 @@ instance-options.md for each option's meaning and allowed values.
 
 - **Round A — identity + sources:** `name` (must be unique); at least one source —
   `entities` (t.me links / @usernames), `folders` (folder names), or `chat_ids`.
-- **Round B — matching:** `words` (trigger terms), `negative_words`, `ignore_words`.
+- **Round B — matching:** `words` (trigger terms), `negative_words`, `ignore_words`,
+  `from_user_ids` (only these senders).
   Explain the semantics below.
 - **Round C — target:** at least one of `target_chat`, `target_entity`,
   `target_webhook`, `target_file`, `target_bot`. `target_bot` (match arrives from a
@@ -46,7 +47,7 @@ instance-options.md for each option's meaning and allowed values.
   for the areas the user wants:
   - forwarding *when*: `once_per_chat` (+`reset_hour`), `debounce_ms`
     (+`cancel_on_owner_reply`), `schedule` (+`timezone`), `flush_check` (`url`,
-    `timeout_ms`)
+    `timeout_ms`), `forward_replied_to`
   - forwarded-message preface: `no_forward_message` / `message_template` /
     `forward_message` (`show_trigger`, `show_category`, `show_source`, `prefix`, `suffix`)
   - AI scoring: `prompts` (`name`, `prompt`, `threshold`, optional Langfuse keys)

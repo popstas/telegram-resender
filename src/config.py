@@ -97,6 +97,8 @@ class Instance:
     true_positive_entity: str | None = None
     folders: List[str] = field(default_factory=list)
     entities: List[str] = field(default_factory=list)
+    from_user_ids: List[int] = field(default_factory=list)  # empty = any sender
+    forward_replied_to: bool = False
     chat_ids: Set[int] = field(default_factory=set)
     folder_mute: bool = False
     no_forward_message: bool = False
@@ -503,6 +505,19 @@ async def load_instances(config: dict) -> List[Instance]:
         if ignore_bots is not None and not isinstance(ignore_bots, bool):
             raise ValueError(f"ignore_bots must be a boolean, got {ignore_bots!r}")
 
+        from_user_ids = inst_cfg.get("from_user_ids", [])
+        if not isinstance(from_user_ids, list) or not all(
+            isinstance(i, int) and not isinstance(i, bool) for i in from_user_ids
+        ):
+            raise ValueError(
+                f"from_user_ids must be a list of integers, got {from_user_ids!r}"
+            )
+        forward_replied_to = inst_cfg.get("forward_replied_to", False)
+        if not isinstance(forward_replied_to, bool):
+            raise ValueError(
+                f"forward_replied_to must be a boolean, got {forward_replied_to!r}"
+            )
+
         author_match = _parse_author_match(inst_cfg.get("author_match"))
         if author_match and not (
             inst_cfg.get("target_chat") or inst_cfg.get("target_entity")
@@ -514,6 +529,8 @@ async def load_instances(config: dict) -> List[Instance]:
             folders=inst_cfg.get("folders", []),
             chat_ids=set(inst_cfg.get("chat_ids", [])),
             entities=inst_cfg.get("entities", []),
+            from_user_ids=from_user_ids,
+            forward_replied_to=forward_replied_to,
             words=inst_cfg.get("words", []),
             negative_words=inst_cfg.get("negative_words", []),
             ignore_words=inst_cfg.get("ignore_words", []),

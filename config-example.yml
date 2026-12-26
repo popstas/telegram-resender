@@ -101,6 +101,13 @@ instances:
     # Optional per-instance override of the global `ignore_bots`.
     # ignore_bots: false
     words: ["my username"]
+    # Only messages from these sender ids (integers). Empty = any sender. With no
+    # words, categories and prompts, everything these senders post is forwarded,
+    # media without text included.
+    # from_user_ids: [123456789]
+    # Before a forwarded reply, also forward the message it answers
+    # (target_chat / target_entity only). Default: false
+    # forward_replied_to: false
     negative_words: []
     ignore_words: []
     # TypeSafe categories gate (runs after `words`, before `prompts`). All

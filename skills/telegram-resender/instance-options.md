@@ -41,6 +41,13 @@ Only `name` is truly required; give an instance at least one **source** and one
 > word-priority**: a `words` hit forwards immediately and prompts never run;
 > prompts run only when no word matched. There is no keyword-AND-prompt gating.
 
+### `from_user_ids`
+- **Type:** list of integers (sender ids). **Default:** `[]` (any sender).
+- Messages from other senders are skipped before words, categories and prompts.
+  With none of `words` / `categories` / `prompts`, everything these senders post
+  is forwarded, media without text included.
+- **Ask:** "Only messages from particular people? Their numeric user ids?"
+
 ### `words`
 - **Type:** list of strings. **Default:** `[]`. Substring match, case-insensitive.
 - The trigger terms. Any one match forwards the message.
@@ -191,6 +198,13 @@ Only `name` is truly required; give an instance at least one **source** and one
   ignored username (account owner) posts during the window, the batch is dropped
   and nothing forwards. Set `false` to always deliver.
 - **Ask:** "If you reply during a batch window, cancel that batch?"
+
+### `forward_replied_to`
+- **Type:** bool. **Default:** `false`. Before a forwarded reply, forward the
+  message it answers to `target_chat` / `target_entity` (not webhook, file or
+  bot). Skipped when its author is in `from_user_ids` or it is in the same
+  debounce batch.
+- **Ask:** "Also forward the message a reply answers?"
 
 ### `flush_check`
 - **Type:** mapping. **Default:** none. Asks your own HTTP service before a batch is

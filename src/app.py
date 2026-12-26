@@ -173,6 +173,28 @@ async def _drop_deleted(inst: Instance, messages: list) -> list:
     return [m for m in messages if m.id in alive]
 
 
+async def _load_replied(inst: Instance, msg, batch_ids: set):
+    """Message to forward before ``msg``: the one it replies to, or ``None``.
+
+    ``None`` also when that message is already in the target chat: it is part of
+    the batch, or its author is in ``inst.from_user_ids``.
+    """
+    parent_id = reply_parent_id(getattr(msg, "reply_to", None))
+    if parent_id is None or parent_id in batch_ids:
+        return None
+    try:
+        parent = await msg.get_reply_message()
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("Replied-to message of %s not loaded: %s", msg.id, exc)
+        return None
+    if parent is None:
+        logger.info("Replied-to message of %s is unavailable", msg.id)
+        return None
+    if parent.sender_id in inst.from_user_ids:
+        return None
+    return parent
+
+
 async def _forward_messages(
     inst: Instance,
     messages: list,
@@ -191,7 +213,9 @@ async def _forward_messages(
     The header is built from ``trigger_message`` and sent once per destination
     (unless ``inst.no_forward_message``); each message in ``messages`` is then
     forwarded in chronological order. The trigger's forwarded copy receives the
-    ``trace_id`` and the webhook fires once for the trigger.
+    ``trace_id`` and the webhook fires once for the trigger. With
+    ``inst.forward_replied_to`` a reply is preceded by the message it answers
+    (``target_chat``/``target_entity`` only).
 
     With ``inst.delete_check_ms`` the batch waits first and drops messages
     deleted in the meantime; a deleted trigger cancels the whole batch, header
@@ -243,10 +267,25 @@ async def _forward_messages(
         if inst.target_entity:
             destinations.append(inst.target_entity)
             dest_names.append(await get_chat_name(inst.target_entity, safe=True))
+        replied = {}
+        if inst.forward_replied_to and destinations:
+            batch_ids = {m.id for m in messages}
+            for msg in messages:
+                replied[msg.id] = await _load_replied(inst, msg, batch_ids)
         for dest, dname in zip(destinations, dest_names):
             if not inst.no_forward_message and text:
                 await client.send_message(dest, text)
             for msg in messages:
+                if replied.get(msg.id):
+                    try:
+                        await _forward_or_copy(replied[msg.id], dest)
+                    except Exception as exc:  # pylint: disable=broad-except
+                        logger.warning(
+                            "Replied-to message of %s not forwarded to %s: %s",
+                            msg.id,
+                            dname,
+                            exc,
+                        )
                 forwarded = await _forward_or_copy(msg, dest)
                 if forwarded is None:
                     continue
@@ -501,6 +540,8 @@ async def process_message(inst: Instance, event: events.NewMessage.Event) -> Non
             "Ignoring message %s for %s: outside its schedule", message.id, inst.name
         )
         return
+    if inst.from_user_ids and message.sender_id not in inst.from_user_ids:
+        return
     if message.raw_text and word_in_text(inst.ignore_words, message.raw_text):
         logger.debug(
             "Ignoring message %s for %s due to ignore_words",
@@ -530,7 +571,9 @@ async def process_message(inst: Instance, event: events.NewMessage.Event) -> Non
     used_trace_id: str | None = None
     used_category: CategoryMatch | None = None
 
-    if message.raw_text:
+    if inst.from_user_ids and not (inst.words or inst.categories or inst.prompts):
+        forward = True  # the author alone is the rule, media without text included
+    elif message.raw_text:
         w = find_word(inst.words, message.raw_text)
         if w:
             forward = True

@@ -7,12 +7,18 @@ All notable changes to this project are documented here.
 
 ### Features
 
+- Subscribe to the chat of my latest message with chat "last"
+- Filter by sender ids and forward the replied-to message
 - Add author_match, alerts for senders from a local contacts list (#63)
 - Temporary chat subscriptions for claude-wt sessions
 
 ### Bug Fixes
 
 - Refuse unknown chat forms and chats without membership, name unresolved authors by id
+
+### Documentation
+
+- Note on finding my latest chat with Telethon
 
 ## v0.9.0 - 2026-12-07
 

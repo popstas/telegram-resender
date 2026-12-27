@@ -30,6 +30,8 @@ BATCH_CAP = 120  # seconds from the first foreign message
 TTL = 24 * 3600
 RETRY = 60  # before a failed chat lookup is repeated
 QUOTE_LIMIT = 200
+LAST_DIALOGS = 200  # how far back ``chat: "last"`` looks
+LAST_HISTORY = 100  # messages of one chat searched for my own
 
 _SID = re.compile(
     r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json"
@@ -74,6 +76,12 @@ def _message_topic(message) -> int:
     return 1  # General
 
 
+def _is_gone(entity) -> bool:
+    """Whether the account is not a member of the chat."""
+    forbidden = (types.ChannelForbidden, types.ChatForbidden)
+    return getattr(entity, "left", False) or isinstance(entity, forbidden)
+
+
 def _name(entity) -> str:
     return getattr(entity, "title", None) or telegram_utils._full_name(entity)
 
@@ -100,6 +108,7 @@ class _Sub:
         self.title = ""
         self.error: str | None = None
         self.retry_at = 0.0
+        self.saved: tuple[int, int | None] | None = None
 
 
 class ConnectManager:
@@ -175,17 +184,22 @@ class ConnectManager:
         ):
             old.delay = raw["delaySec"]
             return True
-        sub = await self._resolve(raw)
+        sub = await self._resolve(sid, raw)
         _makedirs(self.root, self._path("state"))
+        # A failed re-lookup keeps the choice of ``last``: the retry must not
+        # move the subscription to another chat
+        chat_id, topic = (
+            sub.saved if sub.error and sub.saved else (sub.chat_id, sub.topic)
+        )
         _write_json(
             self._path("state", f"{sid}.json"),
             {
                 "v": 1,
                 "requestId": sub.request_id,
                 "ok": sub.error is None,
-                "chatId": sub.chat_id,
+                "chatId": chat_id,
                 "title": sub.title,
-                "topic": sub.topic,
+                "topic": topic,
                 "error": sub.error,
             },
         )
@@ -194,13 +208,73 @@ class ConnectManager:
         self.subs[sid] = sub
         return True
 
-    async def _resolve(self, raw: dict) -> _Sub:
+    def _saved_choice(self, sid: str, request_id: str):
+        """What ``last`` already picked for this connect, or None."""
+        try:
+            with open(self._path("state", f"{sid}.json"), encoding="utf-8") as f:
+                data = json.load(f)
+            if data["requestId"] == request_id and data["chatId"] is not None:
+                return data["chatId"], data["topic"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    async def _my_message(self, dialog):
+        """My latest message in a dialog, or None.
+
+        Service messages (joined, pinned, called) are outgoing too but not written.
+        """
+
+        def written(message) -> bool:
+            return message.out and not getattr(message, "action", None)
+
+        if written(dialog.message):
+            return dialog.message
+        # Not ``from_user`` in private chats: Telethon applies it itself there
+        # and reads the whole history
+        private = isinstance(dialog.entity, types.User)
+        async for message in self.client.iter_messages(
+            dialog.entity, limit=LAST_HISTORY, from_user=None if private else "me"
+        ):
+            if written(message):
+                return message
+        return None
+
+    async def _find_last(self) -> tuple:
+        """The chat of my latest message and the topic of that message."""
+        entity = latest = None
+        dialogs = self.client.iter_dialogs(limit=LAST_DIALOGS, ignore_migrated=True)
+        async for dialog in dialogs:
+            if dialog.message is None:
+                continue
+            if latest and dialog.date <= latest.date:
+                if dialog.pinned:  # pinned ones come first, out of date order
+                    continue
+                break
+            chat = dialog.entity
+            skipped = ("bot", "is_self", "broadcast")
+            if _is_gone(chat) or any(getattr(chat, a, False) for a in skipped):
+                continue
+            message = await self._my_message(dialog)
+            if message and (latest is None or message.date > latest.date):
+                entity, latest = chat, message
+        if latest is None:
+            raise ValueError("не нашёл чат с твоим сообщением")
+        return entity, _message_topic(latest)
+
+    async def _resolve(self, sid: str, raw: dict) -> _Sub:
         sub = _Sub(raw)
         try:
-            what, link_number = parse_chat(raw["chat"])
-            entity = await self.client.get_entity(what)
-            forbidden = (types.ChannelForbidden, types.ChatForbidden)
-            if getattr(entity, "left", False) or isinstance(entity, forbidden):
+            entity = None
+            if raw["chat"].strip().lower() != "last":
+                what, link_number = parse_chat(raw["chat"])
+            elif saved := self._saved_choice(sid, sub.request_id):
+                sub.saved = what, link_number = saved
+            else:
+                entity, link_number = await self._find_last()
+            if entity is None:
+                entity = await self.client.get_entity(what)
+            if _is_gone(entity):
                 raise ValueError("аккаунта нет в этом чате")
             forum = bool(getattr(entity, "forum", False))
             if raw["topic"] is not None and not forum:

@@ -673,6 +673,13 @@ Files live in `data/connect/` (`<sid>` is the session UUID in lower case):
 - `chat` is `@login`, a `t.me/...` link (`t.me/c/<id>/<topic>` too), an invite
   link, or a numeric id. Other text is refused: it is never searched by name. So
   is a chat the account is not a member of.
+- `chat: "last"` (`claude-wt telegram connect last`) is the chat where you wrote
+  your latest message, looked for in the 200 most recent dialogs (100 latest
+  messages of a chat; joins, pins, calls and other service messages do not
+  count). Bots, Saved Messages, broadcast channels and chats
+  you are not a member of are skipped. In a forum the topic of that message is
+  taken; `topic` in the subscription wins over it. The choice is kept across
+  restarts of the resender; connecting again searches anew.
 - The number in a link (`?thread=N` wins over the path) is a topic only in a
   forum; `topic` on a chat without topics is an error.
 - The folder is checked every 2 seconds. A batch is written after `delaySec`

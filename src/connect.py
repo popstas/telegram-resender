@@ -30,6 +30,8 @@ BATCH_CAP = 120  # seconds from the first foreign message
 TTL = 24 * 3600
 RETRY = 60  # before a failed chat lookup is repeated
 QUOTE_LIMIT = 200
+LAST_DIALOGS = 200  # how far back ``chat: "last"`` looks
+LAST_HISTORY = 100  # messages of a private chat searched for my own
 
 _SID = re.compile(
     r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json"
@@ -72,6 +74,12 @@ def _message_topic(message) -> int:
     if reply is not None and getattr(reply, "forum_topic", False):
         return reply.reply_to_top_id or reply.reply_to_msg_id
     return 1  # General
+
+
+def _is_gone(entity) -> bool:
+    """Whether the account is not a member of the chat."""
+    forbidden = (types.ChannelForbidden, types.ChatForbidden)
+    return getattr(entity, "left", False) or isinstance(entity, forbidden)
 
 
 def _name(entity) -> str:
@@ -175,7 +183,7 @@ class ConnectManager:
         ):
             old.delay = raw["delaySec"]
             return True
-        sub = await self._resolve(raw)
+        sub = await self._resolve(sid, raw)
         _makedirs(self.root, self._path("state"))
         _write_json(
             self._path("state", f"{sid}.json"),
@@ -194,13 +202,67 @@ class ConnectManager:
         self.subs[sid] = sub
         return True
 
-    async def _resolve(self, raw: dict) -> _Sub:
+    def _saved_choice(self, sid: str, request_id: str):
+        """What ``last`` picked for this connect before a restart, or None."""
+        try:
+            with open(self._path("state", f"{sid}.json"), encoding="utf-8") as f:
+                data = json.load(f)
+            if data["requestId"] == request_id and data["ok"]:
+                return data["chatId"], data["topic"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    async def _my_message(self, dialog):
+        """My latest message in a dialog, or None."""
+        if dialog.message.out:
+            return dialog.message
+        if isinstance(dialog.entity, types.User):
+            # ``from_user`` would not do: in private chats Telethon applies it
+            # itself and reads the whole history
+            history = self.client.iter_messages(dialog.entity, limit=LAST_HISTORY)
+            async for message in history:
+                if message.out:
+                    return message
+            return None
+        found = await self.client.get_messages(dialog.entity, limit=1, from_user="me")
+        return found[0] if found else None
+
+    async def _find_last(self) -> tuple:
+        """The chat of my latest message and the topic of that message."""
+        entity = latest = None
+        dialogs = self.client.iter_dialogs(limit=LAST_DIALOGS, ignore_migrated=True)
+        async for dialog in dialogs:
+            if dialog.message is None:
+                continue
+            if latest and dialog.date <= latest.date:
+                if dialog.pinned:  # pinned ones come first, out of date order
+                    continue
+                break
+            chat = dialog.entity
+            skipped = ("bot", "is_self", "broadcast")
+            if _is_gone(chat) or any(getattr(chat, a, False) for a in skipped):
+                continue
+            message = await self._my_message(dialog)
+            if message and (latest is None or message.date > latest.date):
+                entity, latest = chat, message
+        if latest is None:
+            raise ValueError("не нашёл чат с твоим сообщением")
+        return entity, _message_topic(latest)
+
+    async def _resolve(self, sid: str, raw: dict) -> _Sub:
         sub = _Sub(raw)
         try:
-            what, link_number = parse_chat(raw["chat"])
-            entity = await self.client.get_entity(what)
-            forbidden = (types.ChannelForbidden, types.ChatForbidden)
-            if getattr(entity, "left", False) or isinstance(entity, forbidden):
+            entity = None
+            if raw["chat"].strip().lower() != "last":
+                what, link_number = parse_chat(raw["chat"])
+            elif saved := self._saved_choice(sid, sub.request_id):
+                what, link_number = saved
+            else:
+                entity, link_number = await self._find_last()
+            if entity is None:
+                entity = await self.client.get_entity(what)
+            if _is_gone(entity):
                 raise ValueError("аккаунта нет в этом чате")
             forum = bool(getattr(entity, "forum", False))
             if raw["topic"] is not None and not forum:

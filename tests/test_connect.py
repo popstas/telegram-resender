@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from telethon import types
+from telethon import types, utils
 
 from src import app, connect
 from src.debounce import DebounceManager
@@ -556,3 +556,184 @@ async def test_ignored_username_still_delivered(
     await timers.advance(11)
     assert processed == []
     assert [m["id"] for m in batches(connect_root)[0]["messages"]] == [1, 2, 3]
+
+
+def message(at, *, out=False, topic=None):
+    reply = topic and SimpleNamespace(
+        forum_topic=True, reply_to_msg_id=topic, reply_to_top_id=None
+    )
+    date = datetime.fromtimestamp(START - 1000 + at, timezone.utc)
+    return SimpleNamespace(date=date, out=out, reply_to=reply)
+
+
+def dialog(entity, *history, pinned=False):
+    """A dialog with its messages, newest first."""
+    return SimpleNamespace(
+        entity=entity,
+        message=history[0],
+        date=history[0].date,
+        pinned=pinned,
+        history=history,
+    )
+
+
+def group(number, **kwargs):
+    return types.Channel(
+        id=number,
+        title=f"Чат {number}",
+        photo=types.ChatPhotoEmpty(),
+        date=None,
+        megagroup=True,
+        **kwargs,
+    )
+
+
+def person(number, **kwargs):
+    return types.User(id=number, first_name=f"Человек {number}", **kwargs)
+
+
+class Dialogs(Client):
+    def __init__(self, *dialogs):
+        super().__init__()
+        self.dialogs, self.walks, self.looked = list(dialogs), 0, []
+
+    def _history(self, entity):
+        self.looked.append(entity.id)
+        return next(d.history for d in self.dialogs if d.entity is entity)
+
+    async def get_entity(self, what):
+        self.asked.append(what)
+        return next(
+            d.entity for d in self.dialogs if utils.get_peer_id(d.entity) == what
+        )
+
+    async def iter_dialogs(self, limit=None, ignore_migrated=False):
+        self.walks += 1
+        for item in self.dialogs[:limit]:
+            yield item
+
+    async def iter_messages(self, entity, limit=None):
+        for item in self._history(entity)[:limit]:
+            yield item
+
+    async def get_messages(self, entity, limit=None, from_user=None):
+        # In a private chat Telethon would filter the whole history itself
+        assert from_user == "me" and not isinstance(entity, types.User)
+        return [m for m in self._history(entity) if m.out][:limit]
+
+
+async def connect_last(root, client, **kwargs):
+    write_sub(root, chat="last", **kwargs)
+    manager, timers = make(root, client)
+    await manager.scan()
+    return manager, timers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mine_in_freshest, chat_id", [(50, 1), (20, 2)])
+async def test_last_takes_my_latest_message(tmp_path, mine_in_freshest, chat_id):
+    root = tmp_path / "connect"
+    client = Dialogs(
+        dialog(group(1), message(90), message(mine_in_freshest, out=True)),
+        dialog(person(2), message(40, out=True)),
+        dialog(group(3), message(10, out=True)),
+    )
+    await connect_last(root, client)
+    assert state(root)["ok"] is True
+    assert state(root)["chatId"] == utils.get_peer_id(
+        client.dialogs[chat_id - 1].entity
+    )
+    assert state(root)["topic"] is None
+    assert 3 not in client.looked
+
+
+@pytest.mark.asyncio
+async def test_last_private_history(tmp_path):
+    root = tmp_path / "connect"
+    old = [message(80 - i) for i in range(100)]
+    client = Dialogs(
+        dialog(person(1), *old, message(-20, out=True)),  # deeper than 100
+        dialog(person(2), message(-30), message(-40, out=True)),
+    )
+    await connect_last(root, client)
+    assert (state(root)["chatId"], state(root)["title"]) == (2, "Человек 2")
+
+
+@pytest.mark.asyncio
+async def test_last_pinned_dialogs_out_of_order(tmp_path):
+    root = tmp_path / "connect"
+    client = Dialogs(
+        dialog(person(1), message(10, out=True), pinned=True),
+        dialog(person(2), message(5, out=True), pinned=True),
+        dialog(person(3), message(70, out=True)),
+        dialog(person(4), message(60, out=True)),
+    )
+    await connect_last(root, client)
+    assert state(root)["chatId"] == 3
+
+
+@pytest.mark.asyncio
+async def test_last_skips_bots_self_channels_and_left(tmp_path):
+    root = tmp_path / "connect"
+    broadcast = group(3)
+    broadcast.megagroup, broadcast.broadcast = False, True
+    client = Dialogs(
+        dialog(person(1, bot=True), message(90, out=True)),
+        dialog(person(2, is_self=True), message(80, out=True)),
+        dialog(broadcast, message(70, out=True)),
+        dialog(group(4, left=True), message(60, out=True)),
+        dialog(person(5), message(50, out=True)),
+    )
+    await connect_last(root, client)
+    assert state(root)["chatId"] == 5
+
+
+@pytest.mark.asyncio
+async def test_last_forum_topic(tmp_path):
+    root = tmp_path / "connect"
+    client = Dialogs(
+        dialog(group(5, forum=True), message(90), message(80, out=True, topic=7))
+    )
+    manager, timers = await connect_last(root, client)
+    assert (state(root)["chatId"], state(root)["topic"]) == (CHAT_ID, 7)
+
+    write_sub(root, sid=SID2, chat="last", topic=9)
+    await manager.scan()
+    assert state(root, SID2)["topic"] == 9
+
+
+@pytest.mark.asyncio
+async def test_last_topic_without_forum(tmp_path):
+    root = tmp_path / "connect"
+    client = Dialogs(dialog(group(1), message(90, out=True)))
+    await connect_last(root, client, topic=7)
+    assert state(root)["error"] == "chat has no topics"
+
+
+@pytest.mark.asyncio
+async def test_last_nothing_found(tmp_path):
+    root = tmp_path / "connect"
+    client = Dialogs(dialog(group(1), message(90)), dialog(person(2), message(80)))
+    await connect_last(root, client)
+    assert state(root)["ok"] is False
+    assert state(root)["error"] == "не нашёл чат с твоим сообщением"
+
+
+@pytest.mark.asyncio
+async def test_last_choice_survives_restart(tmp_path):
+    root = tmp_path / "connect"
+    client = Dialogs(
+        dialog(group(5, forum=True), message(50, out=True, topic=7)),
+        dialog(person(2), message(40, out=True)),
+    )
+    await connect_last(root, client)
+    client.dialogs.reverse()
+    client.dialogs[0] = dialog(person(2), message(99, out=True))
+
+    await connect_last(root, client)  # a new manager, the same requestId
+    assert client.walks == 1
+    assert (state(root)["chatId"], state(root)["topic"]) == (CHAT_ID, 7)
+
+    await connect_last(root, client, request_id="r2")
+    assert client.walks == 2
+    assert (state(root)["chatId"], state(root)["topic"]) == (2, None)

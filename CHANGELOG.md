@@ -7,6 +7,7 @@ All notable changes to this project are documented here.
 
 ### Features
 
+- Filter by sender ids and forward the replied-to message
 - Add author_match, alerts for senders from a local contacts list (#63)
 - Temporary chat subscriptions for claude-wt sessions
 

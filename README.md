@@ -675,7 +675,8 @@ Files live in `data/connect/` (`<sid>` is the session UUID in lower case):
   is a chat the account is not a member of.
 - `chat: "last"` (`claude-wt telegram connect last`) is the chat where you wrote
   your latest message, looked for in the 200 most recent dialogs (100 latest
-  messages of a private chat). Bots, Saved Messages, broadcast channels and chats
+  messages of a chat; joins, pins, calls and other service messages do not
+  count). Bots, Saved Messages, broadcast channels and chats
   you are not a member of are skipped. In a forum the topic of that message is
   taken; `topic` in the subscription wins over it. The choice is kept across
   restarts of the resender; connecting again searches anew.

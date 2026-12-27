@@ -558,12 +558,12 @@ async def test_ignored_username_still_delivered(
     assert [m["id"] for m in batches(connect_root)[0]["messages"]] == [1, 2, 3]
 
 
-def message(at, *, out=False, topic=None):
+def message(at, *, out=False, topic=None, action=None):
     reply = topic and SimpleNamespace(
         forum_topic=True, reply_to_msg_id=topic, reply_to_top_id=None
     )
     date = datetime.fromtimestamp(START - 1000 + at, timezone.utc)
-    return SimpleNamespace(date=date, out=out, reply_to=reply)
+    return SimpleNamespace(date=date, out=out, reply_to=reply, action=action)
 
 
 def dialog(entity, *history, pinned=False):
@@ -603,6 +603,8 @@ class Dialogs(Client):
 
     async def get_entity(self, what):
         self.asked.append(what)
+        if self.error:
+            raise self.error
         return next(
             d.entity for d in self.dialogs if utils.get_peer_id(d.entity) == what
         )
@@ -612,14 +614,14 @@ class Dialogs(Client):
         for item in self.dialogs[:limit]:
             yield item
 
-    async def iter_messages(self, entity, limit=None):
-        for item in self._history(entity)[:limit]:
-            yield item
-
-    async def get_messages(self, entity, limit=None, from_user=None):
+    async def iter_messages(self, entity, limit=None, from_user=None):
         # In a private chat Telethon would filter the whole history itself
-        assert from_user == "me" and not isinstance(entity, types.User)
-        return [m for m in self._history(entity) if m.out][:limit]
+        assert from_user == (None if isinstance(entity, types.User) else "me")
+        history = self._history(entity)
+        if from_user:
+            history = [m for m in history if m.out]
+        for item in history[:limit]:
+            yield item
 
 
 async def connect_last(root, client, **kwargs):
@@ -737,3 +739,39 @@ async def test_last_choice_survives_restart(tmp_path):
     await connect_last(root, client, request_id="r2")
     assert client.walks == 2
     assert (state(root)["chatId"], state(root)["topic"]) == (2, None)
+
+
+@pytest.mark.asyncio
+async def test_last_service_messages_do_not_count(tmp_path):
+    root = tmp_path / "connect"
+
+    def pinned(at):
+        return message(at, out=True, action=types.MessageActionPinMessage())
+
+    client = Dialogs(
+        dialog(group(1), pinned(90)),
+        dialog(person(2), pinned(80)),
+        dialog(group(5, forum=True), pinned(70), message(20, out=True, topic=7)),
+        dialog(person(4), message(10, out=True)),
+    )
+    await connect_last(root, client)
+    assert (state(root)["chatId"], state(root)["topic"]) == (CHAT_ID, 7)
+
+
+@pytest.mark.asyncio
+async def test_last_choice_survives_failed_lookup(tmp_path):
+    root = tmp_path / "connect"
+    client = Dialogs(dialog(group(5, forum=True), message(50, out=True, topic=7)))
+    await connect_last(root, client)
+    client.dialogs.insert(0, dialog(person(2), message(99, out=True)))
+
+    client.error = ConnectionError("нет сети")
+    manager, timers = await connect_last(root, client)  # after a restart
+    assert (state(root)["ok"], state(root)["error"]) == (False, "нет сети")
+
+    client.error = None
+    timers.now += connect.RETRY
+    await manager.scan()
+    assert client.walks == 1
+    assert state(root)["ok"] is True
+    assert (state(root)["chatId"], state(root)["topic"]) == (CHAT_ID, 7)

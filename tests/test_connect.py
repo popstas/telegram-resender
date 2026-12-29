@@ -243,6 +243,7 @@ async def test_batch_after_delay(tmp_path):
         "title": "Проект",
         "topic": None,
         "error": None,
+        "ownAt": None,
     }
 
     await manager.handle(event(1, "раз", name="Иван", username="ivan"))
@@ -298,6 +299,52 @@ async def test_own_message_does_not_trigger(tmp_path):
         (3, True),
         (4, False),
     ]
+
+
+@pytest.mark.asyncio
+async def test_own_message_time_in_state(tmp_path):
+    root = tmp_path / "connect"
+    write_sub(root)
+    manager, _ = make(root)
+    await manager.scan()
+    before = state(root)
+    assert before["ownAt"] is None
+
+    await manager.handle(event(1))
+    await manager.handle(event(2, out=True, chat_id=-1000000000009))
+    assert state(root)["ownAt"] is None
+    await manager.handle(event(3, out=True))
+    assert state(root) == {**before, "ownAt": int(START) + 3}
+    assert (root / "state" / f"{SID}.json").stat().st_mode & 0o777 == 0o600
+
+    manager, _ = make(root)  # a restart, the same requestId
+    await manager.scan()
+    assert state(root)["ownAt"] == int(START) + 3
+
+    write_sub(root, request_id="r2")
+    await manager.scan()
+    assert state(root)["ownAt"] is None
+
+
+@pytest.mark.asyncio
+async def test_own_message_after_disconnect_keeps_state_removed(tmp_path):
+    root = tmp_path / "connect"
+    write_sub(root)
+    manager, _ = make(root)
+    await manager.scan()
+    (root / "state" / f"{SID}.json").unlink()
+    await manager.handle(event(1, out=True))
+    assert not (root / "state" / f"{SID}.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_own_message_in_another_topic_not_counted(tmp_path):
+    root = tmp_path / "connect"
+    write_sub(root, topic=7)
+    manager, _ = make(root, Client(channel(forum=True)))
+    await manager.scan()
+    await manager.handle(event(1, out=True))  # General
+    assert state(root)["ownAt"] is None
 
 
 @pytest.mark.asyncio

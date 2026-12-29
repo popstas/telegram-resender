@@ -201,6 +201,8 @@ class ConnectManager:
                 "title": sub.title,
                 "topic": topic,
                 "error": sub.error,
+                # The same connect after a restart or a retry
+                "ownAt": self._saved_state(sid, sub.request_id).get("ownAt"),
             },
         )
         if old and (old.chat_id, old.topic) != (sub.chat_id, sub.topic):
@@ -208,16 +210,37 @@ class ConnectManager:
         self.subs[sid] = sub
         return True
 
-    def _saved_choice(self, sid: str, request_id: str):
-        """What ``last`` already picked for this connect, or None."""
+    def _saved_state(self, sid: str, request_id: str) -> dict:
+        """The answer already written for this connect, or an empty dict."""
         try:
             with open(self._path("state", f"{sid}.json"), encoding="utf-8") as f:
                 data = json.load(f)
-            if data["requestId"] == request_id and data["chatId"] is not None:
-                return data["chatId"], data["topic"]
+            if data["requestId"] == request_id:
+                return data
         except (OSError, ValueError, KeyError, TypeError):
             pass
-        return None
+        return {}
+
+    def _saved_choice(self, sid: str, request_id: str):
+        """What ``last`` already picked for this connect, or None."""
+        data = self._saved_state(sid, request_id)
+        if data.get("chatId") is None:
+            return None
+        return data["chatId"], data.get("topic")
+
+    def _note_own(self, sid: str, sub: _Sub, message) -> None:
+        """Tell claude-wt when I last wrote in the chat myself.
+
+        Such a message may never get into a batch, but it answers the session's
+        question about the reply. Never raises: the batch must not suffer.
+        """
+        try:
+            # No state file: claude-wt has disconnected, do not bring it back
+            if data := self._saved_state(sid, sub.request_id):
+                path = self._path("state", f"{sid}.json")
+                _write_json(path, {**data, "ownAt": self._date(message)})
+        except Exception:  # pylint: disable=broad-except
+            logger.exception("connect: failed to note my message for %s", sid)
 
     async def _my_message(self, dialog):
         """My latest message in a dialog, or None.
@@ -313,7 +336,9 @@ class ConnectManager:
                 key = (sid, sub.chat_id)
                 own = bool(getattr(message, "out", False))
                 now = self.clock()
-                if not own:
+                if own:
+                    self._note_own(sid, sub, message)
+                else:
                     self._deadlines.setdefault(key, now + BATCH_CAP)
                 window = sub.delay
                 if key in self._deadlines:
@@ -379,15 +404,18 @@ class ConnectManager:
             return f"id {utils.get_peer_id(from_id, add_mark=False)}", None
         return _name(sender), getattr(sender, "username", None)
 
+    def _date(self, message) -> int:
+        date = getattr(message, "date", None)
+        return int(date.timestamp() if date else self.clock())
+
     async def _describe(self, message, sub: _Sub) -> dict:
         name, username = await self._author(message, sub)
-        date = getattr(message, "date", None)
         return {
             "id": message.id,
             "name": name,
             "username": username,
             "own": bool(getattr(message, "out", False)),
-            "date": int(date.timestamp() if date else self.clock()),
+            "date": self._date(message),
             "text": telegram_utils.quoted_text(message) or "",
             "replyTo": await self._reply_to(message, sub),
             "media": target_file.media_type(message),

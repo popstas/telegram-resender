@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 ROOT = "data/connect"
 DEFAULT_DELAY = 10
-BATCH_CAP = 120  # seconds from the first foreign message
+BATCH_CAP = 120  # seconds from the first message of a batch
 TTL = 24 * 3600
 RETRY = 60  # before a failed chat lookup is repeated
 QUOTE_LIMIT = 200
@@ -231,8 +231,8 @@ class ConnectManager:
     def _note_own(self, sid: str, sub: _Sub, message) -> None:
         """Tell claude-wt when I last wrote in the chat myself.
 
-        Such a message may never get into a batch, but it answers the session's
-        question about the reply. Never raises: the batch must not suffer.
+        Written at once, ahead of the batch: it answers the session's question
+        about the reply. Never raises: the batch must not suffer.
         """
         try:
             # No state file: claude-wt has disconnected, do not bring it back
@@ -334,21 +334,17 @@ class ConnectManager:
                 if sub.topic is not None and _message_topic(message) != sub.topic:
                     continue
                 key = (sid, sub.chat_id)
-                own = bool(getattr(message, "out", False))
                 now = self.clock()
-                if own:
+                if getattr(message, "out", False):
                     self._note_own(sid, sub, message)
-                else:
-                    self._deadlines.setdefault(key, now + BATCH_CAP)
-                window = sub.delay
-                if key in self._deadlines:
-                    window = max(0, min(window, self._deadlines[key] - now))
+                deadline = self._deadlines.setdefault(key, now + BATCH_CAP)
+                window = max(0, min(sub.delay, deadline - now))
                 self.debounce.add_message(
                     key,
                     message,
                     now=now,
                     debounce_ms=int(window * 1000),
-                    is_trigger=not own,
+                    is_trigger=True,
                     header_ctx=sub,
                     flush_cb=partial(self._flush, sid),
                 )

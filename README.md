@@ -683,8 +683,9 @@ Files live in `data/connect/` (`<sid>` is the session UUID in lower case):
 - The number in a link (`?thread=N` wins over the path) is a topic only in a
   forum; `topic` on a chat without topics is an error.
 - The folder is checked every 2 seconds. A batch is written after `delaySec`
-  (default 10) of silence, at most 120 seconds after the first message of
-  somebody else. Your own messages are included but never start a batch.
+  (default 10) of silence, at most 120 seconds after its first message. Your own
+  messages start a batch like anybody else's (claude-wt drops the ones the
+  session sent itself). Edits, reactions, joins and pins do not.
 - `ownAt` is the time (unix seconds) of your latest own message in the chat (in
   the topic) since `connect`, `null` before it. claude-wt compares it with the
   time of the session's open question. It survives a restart of the resender.

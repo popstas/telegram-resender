@@ -7,6 +7,7 @@ All notable changes to this project are documented here.
 
 ### Features
 
+- connect: Время своего сообщения в чате полем ownAt
 - Subscribe to the chat of my latest message with chat "last"
 - Filter by sender ids and forward the replied-to message
 - Add author_match, alerts for senders from a local contacts list (#63)
@@ -14,6 +15,7 @@ All notable changes to this project are documented here.
 
 ### Bug Fixes
 
+- Keep the "last" chat through a failed lookup and ignore service messages
 - Refuse unknown chat forms and chats without membership, name unresolved authors by id
 
 ### Documentation

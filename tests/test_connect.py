@@ -279,26 +279,41 @@ async def test_batch_after_delay(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_own_message_does_not_trigger(tmp_path):
+async def test_own_message_starts_batch(tmp_path):
     root = tmp_path / "connect"
     write_sub(root)
     manager, timers = make(root)
     await manager.scan()
 
-    await manager.handle(event(1, out=True))
-    await timers.advance(300)
-    assert batches(root) == []
+    await manager.handle(event(1, out=True))  # the other side is silent
+    await timers.advance(11)
+    [batch] = batches(root)
+    assert [(m["id"], m["own"]) for m in batch["messages"]] == [(1, True)]
 
     await manager.handle(event(2))
     await manager.handle(event(3, out=True))
     await manager.handle(event(4))
     await timers.advance(11)
-    [batch] = batches(root)
+    [_, batch] = batches(root)
     assert [(m["id"], m["own"]) for m in batch["messages"]] == [
         (2, False),
         (3, True),
         (4, False),
     ]
+
+
+@pytest.mark.asyncio
+async def test_own_messages_flush_cap(tmp_path):
+    root = tmp_path / "connect"
+    write_sub(root)
+    manager, timers = make(root)
+    await manager.scan()
+
+    for i in range(24):  # every 5 s: silence never comes
+        await manager.handle(event(i + 1, out=True))
+        await timers.advance(5)
+    [batch] = batches(root)  # BATCH_CAP from my first message
+    assert len(batch["messages"]) == 24
 
 
 @pytest.mark.asyncio
@@ -338,13 +353,18 @@ async def test_own_message_after_disconnect_keeps_state_removed(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_own_message_in_another_topic_not_counted(tmp_path):
+async def test_own_message_in_another_topic_or_chat_not_counted(tmp_path):
     root = tmp_path / "connect"
     write_sub(root, topic=7)
-    manager, _ = make(root, Client(channel(forum=True)))
+    manager, timers = make(root, Client(channel(forum=True)))
     await manager.scan()
     await manager.handle(event(1, out=True))  # General
+    topic_7 = types.MessageReplyHeader(reply_to_msg_id=7, forum_topic=True)
+    other_chat = event(2, out=True, reply_to=topic_7, chat_id=-1000000000009)
+    await manager.handle(other_chat)
+    await timers.advance(300)
     assert state(root)["ownAt"] is None
+    assert batches(root) == []
 
 
 @pytest.mark.asyncio
